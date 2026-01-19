@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Studio Radio - Master Console</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Syncopate:wght@400;700&family=Space+Grotesk:wght@300;500;700&display=swap');
+
+        body {
+            font-family: 'Space Grotesk', sans-serif;
+            background: #020617;
+            overflow-x: hidden;
+        }
+
+        .studio-bg {
+            background: radial-gradient(circle at center, #1e1b4b 0%, #020617 100%);
+            position: fixed;
+            inset: 0;
+            z-index: -1;
+        }
+
+        .turntable-base {
+            background: linear-gradient(145deg, #1e293b, #0f172a);
+            border: 4px solid #334155;
+            box-shadow: 0 50px 100px -20px rgba(0, 0, 0, 0.7);
+        }
+
+        .vinyl-record {
+            animation: rotate 8s linear infinite;
+        }
+
+        .paused {
+            animation-play-state: paused;
+        }
+
+        @keyframes rotate {
+            from {
+                transform: rotate(0deg);
+            }
+
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        /* Scrollbar */
+        ::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: rgba(0, 0, 0, 0.3);
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #475569;
+            border-radius: 10px;
+        }
+    </style>
+</head>
+
+<body class="text-white min-h-screen flex flex-col items-center p-4">
+
+    <div class="studio-bg"></div>
+
+    <header class="w-full max-w-2xl flex justify-between items-center mb-8 pt-4">
+        <div>
+            <h1 class="text-2xl font-bold tracking-widest text-blue-500" style="font-family: 'Syncopate'">
+                STUDIO<span class="text-white">RADIO</span>
+            </h1>
+        </div>
+        <div class="flex items-center gap-2 bg-black/50 px-4 py-1.5 rounded-md border border-white/5">
+            <span id="statusLabel" class="text-[10px] font-bold tracking-widest text-zinc-400">LOADING</span>
+            <div id="liveDot" class="w-2 h-2 bg-zinc-600 rounded-full"></div>
+        </div>
+    </header>
+
+    <main id="consoleBody" class="turntable-base w-full max-w-lg rounded-[2.5rem] p-10 relative mb-8">
+        <div class="flex justify-center mb-10">
+            <div
+                class="w-64 h-64 rounded-full bg-black border-8 border-slate-800 flex items-center justify-center relative shadow-2xl">
+                <img id="thumb" src="https://placehold.co/400?text=STUDIO"
+                    class="w-full h-full object-cover rounded-full vinyl-record paused opacity-80">
+                <div class="absolute w-4 h-4 bg-zinc-900 rounded-full z-10"></div>
+            </div>
+        </div>
+        <div class="text-center mb-6">
+            <p class="text-[10px] text-blue-400 font-bold uppercase tracking-widest mb-1">Now Playing</p>
+            <h2 id="current" class="text-xl font-bold truncate px-4">Sintonizando...</h2>
+        </div>
+        <div class="flex justify-center items-center gap-10">
+            <button onclick="skip()"
+                class="w-24 h-12 rounded-lg bg-blue-600 flex items-center justify-center hover:bg-blue-500 active:bg-blue-700 transition shadow-lg border-b-4 border-blue-900">
+                <i class="fas fa-forward text-xl"></i>
+            </button>
+        </div>
+    </main>
+
+    <div class="w-full max-w-lg mb-10">
+        <div class="flex gap-2 bg-zinc-900/80 p-2 rounded-2xl border border-white/5">
+            <input id="urlInput" type="text" placeholder="YouTube / SoundCloud URL..."
+                class="flex-1 bg-transparent px-4 py-3 outline-none text-sm placeholder:text-zinc-600">
+            <button onclick="checkAndAdd()" id="addBtn"
+                class="bg-zinc-800 hover:bg-blue-600 px-6 rounded-xl font-bold text-xs transition uppercase tracking-widest">
+                ADD
+            </button>
+        </div>
+    </div>
+
+    <div class="w-full max-w-lg">
+        <div class="flex justify-between px-2 mb-4">
+            <span class="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Cola de Reproducción</span>
+            <span id="queueCount" class="text-[10px] font-bold text-blue-500">0 TRACKS</span>
+        </div>
+        <ul id="queue" class="space-y-2 overflow-y-auto max-h-60 pr-2 custom-scrollbar"></ul>
+    </div>
+
+    <div id="playlistModal"
+        class="fixed inset-0 bg-black/90 z-50 flex items-center justify-center hidden backdrop-blur-sm p-4">
+        <div
+            class="bg-zinc-900 w-full max-w-md rounded-2xl border border-zinc-700 shadow-2xl flex flex-col max-h-[80vh]">
+            <div class="p-6 border-b border-zinc-800">
+                <h3 class="text-lg font-bold text-white mb-1">Playlist Detectada</h3>
+                <p class="text-xs text-zinc-400" id="playlistTitle">Selecciona las canciones a agregar</p>
+            </div>
+
+            <div class="flex-1 overflow-y-auto p-4 custom-scrollbar" id="modalList">
+            </div>
+
+            <div class="p-4 border-t border-zinc-800 bg-zinc-900 rounded-b-2xl flex justify-between gap-3">
+                <button onclick="closeModal()"
+                    class="px-4 py-2 rounded-lg text-sm font-bold text-zinc-400 hover:bg-zinc-800">Cancelar</button>
+                <div class="flex gap-2">
+                    <button onclick="selectAll()"
+                        class="px-4 py-2 rounded-lg text-sm font-bold bg-zinc-800 text-white hover:bg-zinc-700">Todas</button>
+                    <button onclick="confirmAdd()"
+                        class="px-6 py-2 rounded-lg text-sm font-bold bg-blue-600 text-white hover:bg-blue-500 shadow-lg shadow-blue-900/20">Agregar
+                        (<span id="selCount">0</span>)</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const vinyl = document.getElementById('thumb');
+        const statusLabel = document.getElementById('statusLabel');
+        const liveDot = document.getElementById('liveDot');
+        const modal = document.getElementById('playlistModal');
+        let scannedTracks = []; // Memoria temporal para el modal
+
+        async function updateStatus() {
+            try {
+                const res = await fetch('/status');
+                const data = await res.json();
+
+                document.getElementById('current').innerText = data.current.title;
+                const thumbUrl = data.current.thumb || "https://placehold.co/400?text=STUDIO";
+                if (vinyl.src !== thumbUrl) vinyl.src = thumbUrl;
+
+                if (data.current.title.includes("Modo Espera")) {
+                    vinyl.classList.add('paused');
+                    statusLabel.innerText = "STANDBY";
+                    statusLabel.className = "text-[10px] font-bold tracking-widest text-zinc-500";
+                    liveDot.className = "w-2 h-2 bg-zinc-700 rounded-full";
+                } else {
+                    vinyl.classList.remove('paused');
+                    statusLabel.innerText = "ON AIR";
+                    statusLabel.className = "text-[10px] font-bold tracking-widest text-red-500";
+                    liveDot.className = "w-2 h-2 bg-red-600 rounded-full animate-pulse";
+                }
+
+                document.getElementById('queueCount').innerText = `${data.queue.length} TRACKS`;
+                const qList = document.getElementById('queue');
+                qList.innerHTML = data.queue.length === 0
+                    ? `<p class="text-center text-zinc-700 text-[10px] py-4 uppercase italic">Cola vacía</p>`
+                    : data.queue.map((t, i) => `
+                        <li class="bg-zinc-900/40 p-3 rounded-lg flex items-center gap-4 border border-white/5">
+                            <span class="text-zinc-600 text-[10px] font-mono">${i + 1}</span>
+                            <img src="${t.thumb}" class="w-8 h-8 rounded object-cover">
+                            <span class="text-xs font-medium truncate flex-1">${t.title}</span>
+                        </li>`).join('');
+            } catch (e) { }
+        }
+
+        // --- LÓGICA DE ESCANEO Y MODAL ---
+
+        async function checkAndAdd() {
+            const input = document.getElementById('urlInput');
+            const btn = document.getElementById('addBtn');
+            if (!input.value) return;
+
+            const originalText = btn.innerHTML;
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+            btn.disabled = true;
+
+            try {
+                // 1. Escanear URL
+                const res = await fetch('/scan', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url: input.value })
+                });
+                const response = await res.json();
+
+                if (response.data.type === 'playlist') {
+                    // Es lista: Abrir modal
+                    scannedTracks = response.data.tracks;
+                    document.getElementById('playlistTitle').innerText = `${response.data.title} (${scannedTracks.length} canciones)`;
+                    renderModalList();
+                    modal.classList.remove('hidden');
+                } else {
+                    // Es canción sola: Agregar directo
+                    await fetch('/add-bulk', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ tracks: [response.data.track] })
+                    });
+                    input.value = '';
+                    updateStatus();
+                }
+            } catch (e) {
+                alert("Error: No se pudo cargar el link");
+            } finally {
+                btn.innerHTML = originalText;
+                btn.disabled = false;
+            }
+        }
+
+        function renderModalList() {
+            const list = document.getElementById('modalList');
+            list.innerHTML = scannedTracks.map((t, i) => `
+                <label class="flex items-center gap-3 p-3 hover:bg-zinc-800 rounded-lg cursor-pointer border-b border-zinc-800/50">
+                    <input type="checkbox" class="track-checkbox w-4 h-4 rounded bg-zinc-700 border-zinc-600 text-blue-600 focus:ring-blue-600" checked onchange="updateCount()">
+                    <span class="text-xs text-zinc-400 font-mono w-4">${i + 1}</span>
+                    <div class="flex-1 min-w-0">
+                        <p class="text-sm font-medium text-zinc-200 truncate">${t.title}</p>
+                    </div>
+                </label>
+            `).join('');
+            updateCount();
+        }
+
+        function updateCount() {
+            const count = document.querySelectorAll('.track-checkbox:checked').length;
+            document.getElementById('selCount').innerText = count;
+        }
+
+        function selectAll() {
+            document.querySelectorAll('.track-checkbox').forEach(c => c.checked = true);
+            updateCount();
+        }
+
+        async function confirmAdd() {
+            const checkboxes = document.querySelectorAll('.track-checkbox');
+            const selected = [];
+            checkboxes.forEach((cb, index) => {
+                if (cb.checked) selected.push(scannedTracks[index]);
+            });
+
+            if (selected.length > 0) {
+                await fetch('/add-bulk', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tracks: selected })
+                });
+                document.getElementById('urlInput').value = '';
+                updateStatus();
+            }
+            closeModal();
+        }
+
+        function closeModal() {
+            modal.classList.add('hidden');
+            scannedTracks = [];
+        }
+
+        async function skip() { await fetch('/skip', { method: 'POST' }); }
+
+        setInterval(updateStatus, 3000);
+        updateStatus();
+    </script>
+</body>
+
+</html>
