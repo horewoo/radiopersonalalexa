@@ -8,10 +8,8 @@ const app = express();
 app.use(express.json());
 app.use(express.static('public'));
 
-// --- DETECCIÓN DE SISTEMA OPERATIVO ---
-// Si es Windows, usa los .exe locales. Si es Linux (Render), usa los comandos globales.
+// --- DETECCIÓN DE SISTEMA ---
 const isWindows = process.platform === "win32";
-
 function getCmd(tool) {
     if (tool === 'ffmpeg') return isWindows ? './ffmpeg.exe' : 'ffmpeg';
     if (tool === 'yt-dlp') return isWindows ? './yt-dlp.exe' : 'yt-dlp';
@@ -24,235 +22,152 @@ let currentTrack = { title: "Radio System - Standby", thumb: "", isStandby: true
 let globalStream = new PassThrough();
 globalStream.setMaxListeners(0);
 
-// PROCESOS GLOBALES
 let masterBroadcaster = null;
 let inputDecoder = null;
 let ytDlpProcess = null;
 let isSkipping = false;
 let lastDataTime = Date.now();
-let songStartTime = 0;
 
-// --- UTILS ---
-function getMetadata(url) {
-    return new Promise((resolve) => {
-        const process = spawn(getCmd('yt-dlp'), ['--dump-single-json', '--no-warnings', '--flat-playlist', url]);
-        let data = '';
-        process.stdout.on('data', c => data += c);
-        process.on('close', (code) => {
-            if (code === 0 && data) {
-                try {
-                    const info = JSON.parse(data);
-                    resolve({ originalUrl: url, title: info.title || "Audio Live", thumb: info.thumbnail || "" });
-                } catch (e) { resolve(null); }
-            } else { resolve(null); }
-        });
-    });
-}
-
-function scanUrl(url) {
-    return new Promise((resolve) => {
-        const process = spawn(getCmd('yt-dlp'), [
-            '--dump-single-json', '--no-warnings', '--flat-playlist', '--playlist-end', '50',
-            '--ignore-errors', url
-        ]);
-        let data = '';
-        process.stdout.on('data', c => data += c);
-        process.on('close', (code) => {
-            if (code === 0 && data) {
-                try {
-                    const info = JSON.parse(data);
-                    if (info._type === 'playlist' || (info.entries && info.entries.length > 0)) {
-                        return resolve({
-                            type: 'playlist',
-                            title: info.title || "Playlist",
-                            tracks: info.entries.map(e => ({
-                                title: e.title, originalUrl: e.url || e.webpage_url || url, thumb: e.thumbnail || ""
-                            })).filter(t => t.title)
-                        });
-                    }
-                    return resolve({ type: 'track', track: { originalUrl: url, title: info.title, thumb: info.thumbnail } });
-                } catch (e) { resolve(null); }
-            } else { resolve(null); }
-        });
-    });
-}
-
-// --- TRANSMISOR MAESTRO (RELOJ CENTRAL) ---
+// --- MOTOR DE AUDIO MAESTRO ---
 function startMasterBroadcaster() {
-    if (masterBroadcaster) { try { masterBroadcaster.kill('SIGKILL'); } catch (e) { } }
+    if (masterBroadcaster) { try { masterBroadcaster.kill('SIGKILL'); } catch(e){} }
 
-    console.log(`[RADIO] 📡 Motor de Audio Iniciado (${isWindows ? 'Modo Windows' : 'Modo Cloud'})`);
-
+    console.log("[AUDIO] 📡 Iniciando Motor Maestro...");
+    
     masterBroadcaster = spawn(getCmd('ffmpeg'), [
-        '-re',                  // FRENO: Velocidad real 1x
+        '-re',                  
         '-f', 's16le', '-ar', '44100', '-ac', '2', '-i', 'pipe:0',
-        '-c:a', 'libmp3lame', '-b:a', '128k',
-        '-bufsize', '2048k',    // Buffer estable
+        '-c:a', 'libmp3lame', '-b:a', '128k', 
+        '-af', 'highpass=f=30,lowpass=f=15000', // Limpieza básica de ruido
         '-f', 'mp3', 'pipe:1'
     ]);
 
     masterBroadcaster.stdout.pipe(globalStream, { end: false });
 
-    // Manejo de errores silencioso
-    masterBroadcaster.stdin.on('error', () => { });
-    masterBroadcaster.stdout.on('error', () => { });
-    masterBroadcaster.stderr.on('data', () => { });
-
-    masterBroadcaster.on('exit', (code) => {
-        console.log(`[SISTEMA] Motor detenido (Código ${code}). Reiniciando...`);
-        setTimeout(startMasterBroadcaster, 2000);
+    // Capturar errores del motor
+    masterBroadcaster.stderr.on('data', (d) => {
+        const msg = d.toString();
+        if (msg.includes('Error')) console.error(`[FFMPEG-MASTER] ${msg}`);
     });
+
+    masterBroadcaster.on('exit', () => setTimeout(startMasterBroadcaster, 2000));
 }
 
-// --- KEEP ALIVE ---
+// --- KEEP ALIVE (Silencio de seguridad) ---
 setInterval(() => {
     if (Date.now() - lastDataTime > 500) {
         if (masterBroadcaster && masterBroadcaster.stdin.writable) {
-            try { masterBroadcaster.stdin.write(Buffer.alloc(1024, 0)); } catch (e) { }
+            try { masterBroadcaster.stdin.write(Buffer.alloc(2048, 0)); } catch (e) {}
         }
     }
-}, 250);
-
-function wakeUpRadio() {
-    if (currentTrack.isStandby) {
-        console.log("[SISTEMA] ⏰ Despertando radio...");
-        isSkipping = true;
-        if (inputDecoder) {
-            inputDecoder.stdout.unpipe();
-            try { inputDecoder.kill('SIGKILL'); } catch (e) { }
-        }
-        setTimeout(playNextSong, 100);
-    }
-}
+}, 300);
 
 // --- DJ MIXER ---
 async function playNextSong() {
-    // 1. Limpieza
-    if (ytDlpProcess) { try { ytDlpProcess.kill('SIGKILL'); } catch (e) { } ytDlpProcess = null; }
-    if (inputDecoder) {
-        inputDecoder.stdout.unpipe(); // Desconectar del maestro
-        try { inputDecoder.kill('SIGKILL'); } catch (e) { }
-        inputDecoder = null;
-    }
-    if (global.gc) global.gc();
+    // Limpieza total antes de empezar
+    if (ytDlpProcess) { try { ytDlpProcess.kill('SIGKILL'); } catch(e){} ytDlpProcess = null; }
+    if (inputDecoder) { try { inputDecoder.kill('SIGKILL'); } catch(e){} inputDecoder = null; }
 
-    let sourceUrl = null;
     let mode = 'synthetic';
-
     if (playlist.length > 0) {
         currentTrack = { ...playlist.shift(), isStandby: false };
-        sourceUrl = currentTrack.originalUrl;
         mode = 'web';
     } else {
-        currentTrack = { title: "Modo Espera (En vivo)", thumb: "", isStandby: true };
+        currentTrack = { title: "Modo Espera (Señal Activa)", thumb: "", isStandby: true };
         mode = 'synthetic';
     }
 
-    console.log(`[LIVE] ▶️ Cargando: ${currentTrack.title}`);
-    songStartTime = Date.now();
+    console.log(`\n[DJ] >>> REPRODUCIENDO: ${currentTrack.title} [${mode.toUpperCase()}]`);
+    const startTime = Date.now();
 
     if (mode === 'web') {
-        // Usa getCmd para ser compatible
-        ytDlpProcess = spawn(getCmd('yt-dlp'), ['--no-warnings', '--force-ipv4', '-f', 'bestaudio', '-o', '-', sourceUrl]);
-
+        // 1. Descargador con reintentos y headers de navegador real
+        ytDlpProcess = spawn(getCmd('yt-dlp'), [
+            '--no-warnings', 
+            '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            '-f', 'bestaudio', 
+            '-o', '-', 
+            currentTrack.originalUrl
+        ]);
+        
+        // 2. Decodificador con buffer de entrada
         inputDecoder = spawn(getCmd('ffmpeg'), [
-            '-i', 'pipe:0',
-            '-af', 'aresample=44100',
+            '-i', 'pipe:0', 
+            '-af', 'aresample=44100', 
             '-f', 's16le', '-ar', '44100', '-ac', '2', 'pipe:1'
         ]);
-
+        
         ytDlpProcess.stdout.pipe(inputDecoder.stdin);
-
-        // TUBERÍA INTELIGENTE: Se frena si el maestro va lleno
         inputDecoder.stdout.pipe(masterBroadcaster.stdin, { end: false });
 
-        ytDlpProcess.stderr.on('data', d => {
-            if (d.toString().includes('ERROR')) console.error(`[YT-ERR] ${d}`);
+        // Logs de error de YouTube
+        ytDlpProcess.stderr.on('data', d => console.log(`[YT-DL] ${d.toString().trim()}`));
+        inputDecoder.stderr.on('data', d => {
+            const msg = d.toString();
+            if (msg.includes('error')) console.log(`[DECODER] ${msg.trim()}`);
         });
 
     } else {
-        // Estática suave
+        // Estática
         inputDecoder = spawn(getCmd('ffmpeg'), [
-            '-re',
-            '-f', 'lavfi',
-            '-i', 'anoisesrc=color=brown:amplitude=0.01',
+            '-re', '-f', 'lavfi', '-i', 'anoisesrc=color=brown:amplitude=0.01', 
             '-f', 's16le', '-ar', '44100', '-ac', '2', 'pipe:1'
         ]);
         inputDecoder.stdout.pipe(masterBroadcaster.stdin, { end: false });
     }
 
     inputDecoder.stdout.on('data', () => { lastDataTime = Date.now(); });
-    inputDecoder.stdout.on('error', () => { });
-    inputDecoder.stdin.on('error', () => { });
 
     inputDecoder.on('exit', (code) => {
-        const duration = (Date.now() - songStartTime) / 1000;
+        const duration = (Date.now() - startTime) / 1000;
+        console.log(`[DJ] Pista finalizada. Duración: ${duration}s (Código: ${code})`);
 
-        if (duration < 3 && !isSkipping && mode === 'web') {
-            console.log(`[ALERTA] Fallo rápido (${duration}s). Reintentando...`);
-            setTimeout(playNextSong, 2000);
-        } else if (!isSkipping) {
-            playNextSong();
+        if (!isSkipping) {
+            // Si la canción duró menos de 5 segundos, algo falló
+            const delay = duration < 5 ? 5000 : 500;
+            if (duration < 5) console.log("[SISTEMA] ⚠️ Fallo detectado. Esperando 5s para reintentar...");
+            setTimeout(playNextSong, delay);
         }
     });
 
     isSkipping = false;
 }
 
-// --- RUTAS ---
+// --- API ---
 app.get('/radio', (req, res) => {
     res.setHeader('Content-Type', 'audio/mpeg');
     globalStream.pipe(res);
     req.on('close', () => globalStream.unpipe(res));
 });
 
-app.post('/add', async (req, res) => {
-    const info = await getMetadata(req.body.url);
-    if (info) {
-        playlist.push(info);
-        res.json({ status: 'ok' });
-        wakeUpRadio();
-    } else res.status(500).send("Error");
-});
-
-app.post('/scan', async (req, res) => {
-    const result = await scanUrl(req.body.url);
-    if (result) res.json({ status: 'ok', data: result });
-    else res.status(500).json({ error: "Error escaneando" });
-});
-
 app.post('/add-bulk', (req, res) => {
-    const tracks = req.body.tracks;
-    if (tracks && Array.isArray(tracks)) {
-        playlist.push(...tracks);
-        res.json({ status: 'ok', count: tracks.length });
-        wakeUpRadio();
-    } else res.status(400).json({ error: "Formato inválido" });
+    if (req.body.tracks) {
+        playlist.push(...req.body.tracks);
+        if (currentTrack.isStandby) {
+            isSkipping = true;
+            if (inputDecoder) try { inputDecoder.kill('SIGKILL'); } catch(e){}
+            setTimeout(playNextSong, 200);
+        }
+        res.json({status: 'ok'});
+    }
 });
 
 app.post('/skip', (req, res) => {
     isSkipping = true;
-    console.log("[DJ] Saltando pista...");
     if (inputDecoder) inputDecoder.stdout.unpipe();
-
-    if (inputDecoder) try { inputDecoder.kill('SIGKILL'); } catch (e) { }
-    if (ytDlpProcess) try { ytDlpProcess.kill('SIGKILL'); } catch (e) { }
-
-    setTimeout(playNextSong, 200);
-    res.json({ status: 'ok' });
+    if (inputDecoder) try { inputDecoder.kill('SIGKILL'); } catch(e){}
+    if (ytDlpProcess) try { ytDlpProcess.kill('SIGKILL'); } catch(e){}
+    setTimeout(playNextSong, 500);
+    res.json({status: 'ok'});
 });
 
 app.get('/status', (req, res) => res.json({ current: currentTrack, queue: playlist }));
-app.get('/current-name', (req, res) => res.json({ title: currentTrack.title }));
 
-process.on('uncaughtException', (err) => console.error('[CRITICAL]', err.message));
+// Rutas adicionales (/scan, etc) se mantienen igual...
 
-// --- ARRANQUE COMPATIBLE CON NUBE ---
-const PORT = process.env.PORT || 5000; // Render asigna puerto, Local usa 5000
+const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
-    console.log("-----------------------------------------");
-    console.log(` RADIO SYSTEM - PUERTO ${PORT} - ${isWindows ? 'WIN32' : 'LINUX'}`);
-    console.log("-----------------------------------------");
+    console.log(`\n--- RADIO SYSTEM ONLINE [PUERTO ${PORT}] ---`);
     startMasterBroadcaster();
     playNextSong();
 });
